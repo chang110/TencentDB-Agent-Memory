@@ -91,11 +91,8 @@ rm_container_if_exists "$CONTAINER"
 # LLM_MODE=custom → 不走 memory 的 LLM proxy，而是 knowledge 直连用户提供的端点
 info "启动 memory-hub (image=$MEMORY_HUB_IMAGE, panel=$PANEL_PORT knowledge=$KNOWLEDGE_PORT)"
 $DOCKER run -d --name "$CONTAINER" \
-  --network "$NETWORK" \
-  --network-alias memory-hub \
+  --network host \
   --add-host=host.docker.internal:host-gateway \
-  -p "${PANEL_PORT}:8125" \
-  -p "${KNOWLEDGE_PORT}:8424" \
   -v "${PANEL_VOLUME}:/data/knowledge" \
   -e PANEL_PORT=8125 \
   -e PANEL_FEATURE_ANALYTICS_ENABLED="${PANEL_FEATURE_ANALYTICS_ENABLED:-false}" \
@@ -115,7 +112,7 @@ $DOCKER run -d --name "$CONTAINER" \
   -e KNOWLEDGE_CLICKHOUSE_REQUEST_TIMEOUT_MS \
   -e REMOTE_INSTANCE_ID=default \
   -e REMOTE_INSTANCE_NAME=default \
-  -e REMOTE_INSTANCE_URL="http://memory-core:8420" \
+  -e REMOTE_INSTANCE_URL="http://127.0.0.1:8420" \
   -e REMOTE_INSTANCE_KEY="$MEMORY_CORE_GATEWAY_API_KEY" \
   -e REMOTE_INSTANCE_PROXY_URL="$MEMORY_HUB_PROXY_PUBLIC_URL" \
   -e LLM_MODE=custom \
@@ -123,6 +120,7 @@ $DOCKER run -d --name "$CONTAINER" \
   -e LLM_API_KEY="$MEMORY_LLM_API_KEY" \
   -e LLM_BASE_URL="$MEMORY_LLM_BASE_URL" \
   -e LLM_MODEL="$MEMORY_LLM_MODEL" \
+  -e KNOWLEDGE_SSRF_CHECK="${KNOWLEDGE_SSRF_CHECK:-off}" \
   -e KNOWLEDGE_LLM_BINDING_SYNC=0 \
   "$MEMORY_HUB_IMAGE" >/dev/null
 

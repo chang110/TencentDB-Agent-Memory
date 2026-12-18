@@ -1,0 +1,15 @@
+{
+  "host": "0.0.0.0",
+  "port": 18099,
+  "model_xml": "C:\\Users\\<you>\\.hindsight\\models\\bge-large-zh-v1.5-openvino\\model.xml",
+  "tokenizer_path": "",
+  "device": "NPU",
+  "buckets": [128, 512],
+  "max_tokens": 512,
+  "pooling": "cls",
+  "normalize": true,
+  "cache_dir": "C:\\Users\\<you>\\.tdai-embed\\cache",
+  "api_key": "replace-with-a-local-embedding-key",
+  "model_name": "bge-large-zh-v1.5-openvino",
+  "log_file": "C:\\Users\\<you>\\.tdai-embed\\embed-server.log"
+}

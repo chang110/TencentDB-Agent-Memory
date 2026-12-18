@@ -157,6 +157,46 @@ YAML
     ;;
 esac
 
+# ── Embedding（OpenAI 兼容远程端点）──────────────────────────────────────────
+# 默认 provider=none（不启用向量检索，保持零配置行为）。启用方法：在 .env 设置
+#   MEMORY_EMBEDDING_PROVIDER=openai（任意非 none/local 的字符串）
+#   MEMORY_EMBEDDING_BASE_URL=http://127.0.0.1:18099/v1
+#   （容器使用 host 网络，经共享回环直达 Windows 的 tdai-embed；
+#    不要写会随 DHCP 变化的 WLAN IP）
+#   MEMORY_EMBEDDING_API_KEY=...  MEMORY_EMBEDDING_MODEL=...  MEMORY_EMBEDDING_DIMENSIONS=1024
+# 本机 NPU 服务示例见 deploy/global-images/embedding-server/（Windows 侧 tdai-embed）。
+MEMORY_EMBEDDING_PROVIDER="${MEMORY_EMBEDDING_PROVIDER:-none}"
+EMBEDDING_YAML="  embedding:
+    provider: \"${MEMORY_EMBEDDING_PROVIDER}\""
+if [[ "$MEMORY_EMBEDDING_PROVIDER" != "none" ]]; then
+  for _emb_var in MEMORY_EMBEDDING_BASE_URL MEMORY_EMBEDDING_API_KEY MEMORY_EMBEDDING_MODEL MEMORY_EMBEDDING_DIMENSIONS; do
+    if [[ -z "${!_emb_var:-}" ]]; then
+      die "MEMORY_EMBEDDING_PROVIDER=$MEMORY_EMBEDDING_PROVIDER 需要同时设置 MEMORY_EMBEDDING_BASE_URL / MEMORY_EMBEDDING_API_KEY / MEMORY_EMBEDDING_MODEL / MEMORY_EMBEDDING_DIMENSIONS（缺少 $_emb_var）"
+    fi
+  done
+  EMBEDDING_YAML=$(cat <<YAML
+  embedding:
+    provider: "${MEMORY_EMBEDDING_PROVIDER}"
+    baseUrl: "${MEMORY_EMBEDDING_BASE_URL}"
+    apiKey: "${MEMORY_EMBEDDING_API_KEY}"
+    model: "${MEMORY_EMBEDDING_MODEL}"
+    dimensions: ${MEMORY_EMBEDDING_DIMENSIONS}
+    sendDimensions: ${MEMORY_EMBEDDING_SEND_DIMENSIONS:-true}
+    maxInputChars: ${MEMORY_EMBEDDING_MAX_INPUT_CHARS:-5000}
+    timeoutMs: ${MEMORY_EMBEDDING_TIMEOUT_MS:-120000}
+    recallTimeoutMs: ${MEMORY_EMBEDDING_RECALL_TIMEOUT_MS:-15000}
+    captureTimeoutMs: ${MEMORY_EMBEDDING_CAPTURE_TIMEOUT_MS:-300000}
+YAML
+)
+  info "embedding 已启用: provider=$MEMORY_EMBEDDING_PROVIDER model=$MEMORY_EMBEDDING_MODEL baseUrl=$MEMORY_EMBEDDING_BASE_URL dims=$MEMORY_EMBEDDING_DIMENSIONS"
+else
+  info "embedding 未启用（provider=none）"
+fi
+
+# 说明：容器已全部改用 --network host。WSL mirrored 网络下与 Windows 共享回环，
+# core 可直接访问 127.0.0.1:18099（tdai-embed）与 127.0.0.1:8080（LLM 网关），
+# 不再需要 tdai-embed-fwd / tdai-gw-fwd 等 socat 转发器（已移除）。
+
 pull_image "$MEMORY_CORE_IMAGE"
 rm_container_if_exists "$CONTAINER"
 
@@ -218,8 +258,7 @@ ${PERSONA_TRIGGER_YAML}
   # gateway 形态下存储后端实际由 STORE_MODE 环境变量决定（见 docker run -e STORE_MODE），
   # 此处保持同值仅为可读性；插件/SDK 形态才读这个字段。
   storeBackend: ${MEMORY_CORE_STORE_MODE}
-  embedding:
-    provider: none
+${EMBEDDING_YAML}
 
 # ── Skill 模块 ──
 skill:
@@ -243,9 +282,7 @@ YAML
 
 info "启动 memory-core (image=$MEMORY_CORE_IMAGE, port=$MEMORY_CORE_PORT)"
 $DOCKER run -d --name "$CONTAINER" \
-  --network "$NETWORK" \
-  --network-alias memory-core \
-  -p "${MEMORY_CORE_PORT}:8420" \
+  --network host \
   -v "${MEMORY_CORE_VOLUME}:/data/tdai-memory" \
   -v "$CORE_CONFIG_FILE:/data/config/tdai-gateway.yaml:ro" \
   -e TDAI_GATEWAY_PORT=8420 \

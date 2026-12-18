@@ -94,7 +94,7 @@ log:
 # tdai 内核对接（用于 injection / skill / auth 拉取）
 tdai:
   enabled: $(bool $PROXY_ENABLE_TDAI)
-  endpoint: "http://memory-core:8420"
+  endpoint: "http://127.0.0.1:8420"
   apiKey: "${MEMORY_CORE_GATEWAY_API_KEY}"
   serviceId: default
   memory:
@@ -105,7 +105,7 @@ tdai:
     injectL2L3: true
 
 skill:
-  endpoint: "http://memory-core:8420"
+  endpoint: "http://127.0.0.1:8420"
   serviceToken: "${MEMORY_CORE_GATEWAY_API_KEY}"
 
 # knowledge 注入器的注册门槛（shouldRegisterKnowledgeInjector）：
@@ -113,13 +113,13 @@ skill:
 # 缺了这一段时注入器静默不注册，<knowledge_tools> 永远不会出现。
 knowledge:
   enabled: $(bool $PROXY_ENABLE_TDAI)
-  endpoint: "http://memory-core:8420"
+  endpoint: "http://127.0.0.1:8420"
   serviceToken: "${MEMORY_CORE_GATEWAY_API_KEY}"
   serviceId: default
 
 auth:
   enabled: $(bool $PROXY_ENABLE_AUTH)
-  url: "http://memory-core:8420"
+  url: "http://127.0.0.1:8420"
   timeoutMs: 5000
 
 sessionInit:
@@ -174,10 +174,8 @@ fi
 
 info "启动 proxy (image=$PROXY_IMAGE, port=$PROXY_PORT)"
 $DOCKER run -d --name "$CONTAINER" \
-  --network "$NETWORK" \
-  --network-alias proxy \
+  --network host \
   --add-host=host.docker.internal:host-gateway \
-  -p "${PROXY_PORT}:8096" \
   -v "$CONFIG_FILE:/data/config.yaml:ro" \
   "$PROXY_IMAGE" >/dev/null
 
