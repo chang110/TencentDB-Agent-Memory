@@ -709,36 +709,28 @@ export async function runAnthropicPipeline(
   }
 
 
-  // ── dsh (deepseek-harness) CLI headless / no-preset bypass ────────────────────────────
-  // dsh 客户端在 headless bundle 或未挂 ask-user preset 时,body.tools 里
-  // 不含 `ask_user_question` 工具。proxy 塞 fake `ask_user_question` tool_call
-  // 会被 dsh agent-loop 校验为 unknown tool 直接抛错。此时直接 bypass
-  // session-init 而非弹 form —— 没 UI 场景强弹表单没意义。
-  //
-  // 判定:agentSource=dsh 且 body.tools 非空且不含 ask_user_question。
-  // (tools 空数组表示纯对话/aux,不用兜底;tools 里就有 ask_user_question 说明
-  // 有 preset 挂 UI 工具,正常走 form。)
-  const _dshHeadless = agentSource === "dsh" && (() => {
-    const tools = (body as { tools?: unknown }).tools;
-    if (!Array.isArray(tools) || tools.length === 0) return false;
-    return !tools.some((t) => {
-      const fn = (t as { function?: { name?: string }; name?: string })?.function;
-      const n = fn?.name ?? (t as { name?: string })?.name;
-      return n === "ask_user_question";
-    });
-  })();
-  if (_dshHeadless) {
-    console.log(`[request-classify] session=${sessionKey} agent=dsh headless/no-preset (no ask_user_question tool) → bypass session-init, direct passthrough`);
+  // ── Client capabilities detection (dsh no-form / workbuddy text-mode) ────────
+  // 探测客户端"能否响应 proxy 发起的 fake ask tool_call"，并把表单能力与记忆
+  // 域能力拆开：dsh PTC / headless 请求的 tools 里没有 ask_user_question，不能
+  // 承载交互表单，但仍应使用已恢复的 team / agent 身份做 injection、L0 和
+  // skill 提取（上游 #1377）。
+  const { detectClientCapabilities } = await import("../../session/client-capabilities.js");
+  const _capabilities = detectClientCapabilities(agentSource, body);
+  const _dshNoForm = agentSource === "dsh" && !_capabilities.askUserQuestion;
+  if (_dshNoForm) {
+    console.log(`[request-classify] session=${sessionKey} agent=dsh no-form request → bypass session-init form, keep memory pipeline`);
   }
-
+  if (agentSource === "workbuddy" && !_capabilities.askUserQuestion) {
+    console.log(`[request-classify] session=${sessionKey} agent=workbuddy no-AskUserQuestion tool → text-mode session-init`);
+  }
   // ── mem:session-reset pre-hook (via shared stage) ──
   // anthropic 用 memoryTurn 作 gate (requestKind=main && !legacyProxy).
   // header-only agent 拒绝分支 + 主 reset 流程都收敛在 stage 内部。
   // a08d67e9 dsh SSE tail fix 在 stage 内部的 header-only 拒绝响应处套 wrapper。
   const _resetResp = await stageSessionResetPreHook({
     c, config, body, agentSource, sessionKey, spaceId, userId,
-    isAuxiliary: false, dshHeadless: _dshHeadless, isStream,
-    protocol: "anthropic", enabled: memoryTurn && !_dshHeadless && teamMemoryEnabled,
+    isAuxiliary: false, dshHeadless: _dshNoForm, isStream,
+    protocol: "anthropic", enabled: memoryTurn && teamMemoryEnabled,
   });
   if (_resetResp) return stageResponseTailFix(_resetResp, agentSource, isStream);
 
@@ -747,7 +739,9 @@ export async function runAnthropicPipeline(
   let assetCapabilities: import("../../injection/types.js").AssetCapabilityFlags | undefined;
   // Team memory off → force the full injection skip too (initial value already
   // true if there's no conversationId).
-  let injectedSkipped = !conversationId || !teamMemoryEnabled || _dshHeadless;
+  // Team memory off → force the full injection skip too. A dsh no-form request
+  // must still run the memory pipeline, so form capability is deliberately not part of this gate.
+  let injectedSkipped = !conversationId || !teamMemoryEnabled;
   let sessionJustRegistered = false;
   // v3.3 user-session-default: 命中账户默认时, session-init 会把需要给用户看的
   // 绑定提示塞在 initResult.defaultBindingNotice; 走 recover / 非 user_default
@@ -759,7 +753,7 @@ export async function runAnthropicPipeline(
   // CC 分流：SIDEQUERY 完全跳过 session-init（独立小请求无对话概念）。
   //          FORK 允许走 L2b recovery 复用 MAIN 已建的 session,但不进 form 交互路径
   //          （借用 MAIN 的 sessionInfo，见下方的 kind === 'fork' 分支保护）。
-  const skipSessionInit = requestKind === "sidequery" || legacyProxy || _dshHeadless;
+  const skipSessionInit = requestKind === "sidequery" || legacyProxy;
   if (config.sessionInit?.enabled && conversationId && !skipSessionInit && teamMemoryEnabled) {
     try {
       // Round 18: session-init 主编排走 shared stageSessionInitOrchestrate;
@@ -774,6 +768,7 @@ export async function runAnthropicPipeline(
         sessionKey, userId: userId || null, spaceId,
         config: config as ProxyConfig & { sessionInit: NonNullable<ProxyConfig["sessionInit"]> },
         kernelUserKey: apiKey,
+        allowStateMachine: !_dshNoForm,
         headers: lcHeaders,
         recoveryMessages: (body.messages as Array<Record<string, unknown>>) ?? [],
         synthesizeMessages: () => (body.messages as Array<Record<string, unknown>>) ?? [],
@@ -926,6 +921,9 @@ export async function runAnthropicPipeline(
     }
   }
 
+  // 无表单请求只能复用已有绑定。未恢复身份时也要跳过静态 Skill 工具提示。
+  if (_dshNoForm && !sessionInfo?.session_id) injectedSkipped = true;
+
   // ── mem:session-reset 完成确认 ─────────────────────────────────────────────
   // session-reset 的交互流程：pre-hook 改 state → form 弹出 → 用户答完 form →
   // completeRegistration → prewarm → 到这里。此时用户的原始消息 "mem:session-reset"
@@ -989,7 +987,7 @@ export async function runAnthropicPipeline(
   {
     const { extractSimpleMessages } = await import("../../mem-command/index.js");
     const memResp = await stageMemCommandIntercept({
-      enabled: memoryTurn && !_dshHeadless && teamMemoryEnabled,
+      enabled: memoryTurn && !_dshNoForm && teamMemoryEnabled,
       body: body as Record<string, unknown>,
       agentSource, sessionKey,
       sessionInfo: sessionInfo as Record<string, unknown> | null | undefined,
@@ -1016,8 +1014,8 @@ export async function runAnthropicPipeline(
     if (memResp) return stageResponseTailFix(memResp, agentSource, isStream);
   }
 
-  // dsh headless (no UI/no preset) does not write L0 - passthrough (aligned with openai-chat.ts)
-  const tdaiClient = _dshHeadless || assetCapabilities?.chat_memory === false ? null : createTdaiClient(config, spaceId);
+  // aux/非记忆域请求不写 L0；dsh no-form 仍可使用已恢复的会话身份。
+  const tdaiClient = !_capabilities.memoryPipeline || assetCapabilities?.chat_memory === false ? null : createTdaiClient(config, spaceId);
   const tdaiIdentity = injectedSkipped
     ? null
     : deriveTdaiIdentity({
@@ -1103,7 +1101,7 @@ export async function runAnthropicPipeline(
   // 判断：是否做 thinking 签名校验取决于实际上游。只作用于主对话。
   // session-init 刚完成的这一轮（表单作答 / 消息被 init 改写）不触发，避免与表单
   // 伪造响应叠加；下一轮用户提问再加载。
-  if (memoryTurn && !_dshHeadless && !injectedSkipped && !sessionJustRegistered && sessionInfo && conversationId) {
+  if (memoryTurn && !injectedSkipped && !sessionJustRegistered && sessionInfo && conversationId) {
     const { tryClientToolDelivery } = await import("../../skill/selection/delivery/client-tool.js");
     const resp = await tryClientToolDelivery(config, {
       protocol: "anthropic",
@@ -1688,8 +1686,7 @@ export async function runAnthropicPipeline(
 
   // Skill extract trigger — count tool_use blocks + buffer conversation.
   // 同步 await：直到 store 落盘再继续，保证下一轮跨节点读到最新数据。
-  // dsh headless does not trigger skill extraction (aligned with openai-chat.ts)
-  if (isMainDialog && !_dshHeadless && isExtractionAllowed(config, "skill")) {
+  if (isMainDialog && isExtractionAllowed(config, "skill")) {
     await triggerSkillExtractIfReady({
       config,
       sessionKey,
