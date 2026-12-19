@@ -320,6 +320,13 @@ export async function reportCreditUsage(
   config: CreditReportConfig,
   payload: CreditReportRequest,
 ): Promise<CreditReportResult> {
+  // Skip when no real reporting endpoint is configured. The default URL is a
+  // placeholder (gateway.example.com) that can never succeed; without this guard
+  // every request logs a P0 CREDIT_REPORT error in deployments that do not run
+  // the MemoryPlus billing service.
+  if (!config.url || config.url.includes("gateway.example.com")) {
+    return { ok: true, status: undefined, error: undefined };
+  }
   const fetchOpts: RequestInit = {
     method: "POST",
     headers: { "content-type": "application/json" },
