@@ -1066,6 +1066,11 @@ export class TdaiGateway {
       const v2Deps: V2RouterDeps = {
         getStore: () => this.core.getVectorStore(),
         getEmbedding: () => this.core.getEmbeddingService(),
+        // Write-path embedding timeout (captureTimeoutMs): the L0/L1 write
+        // path must tolerate a slow embedding backend (NPU under burst);
+        // otherwise calls die at the service default 10s and rows land
+        // without vectors. Undefined -> service default.
+        getEmbedWriteTimeoutMs: () => this.config.memory.embedding?.captureTimeoutMs ?? undefined,
         getStorage: () => this.core.getStorage(),
         deployMode: this.config.deployMode,
         // Inject pipeline introspection deps for /v2/pipeline/status (standalone-only).

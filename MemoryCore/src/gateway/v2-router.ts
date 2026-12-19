@@ -224,6 +224,15 @@ export interface V2RouterDeps {
   getStore: () => IMemoryStore | undefined;
   /** Get the default EmbeddingService (standalone fallback). */
   getEmbedding: () => EmbeddingService | undefined;
+  /**
+   * Timeout (ms) for write-path embedding calls (L0 conversation/add, L1
+   * atomic update). Write-path captures tolerate slow embedding backends
+   * (NPU service under burst load), so wire the configured captureTimeoutMs
+   * here instead of letting every call fall back to the service default
+   * (10s) — otherwise busy periods surface as AbortError / ConnectTimeout
+   * and rows land without vectors. Undefined → service default.
+   */
+  getEmbedWriteTimeoutMs?: () => number | undefined;
   /** Get the default StorageAdapter (standalone fallback). */
   getStorage: () => StorageAdapter | undefined;
   logger: Logger;
@@ -752,7 +761,8 @@ async function handleConversationAdd(body: unknown, auth: V2AuthContext, request
     for (const record of acceptedRecords) {
       let emb: Float32Array | undefined;
       if (embedding) {
-        try { emb = await embedding.embed(record.messageText); } catch (e) { console.warn(`[v2-router] L0 embedding failed:`, e); }
+        const timeoutMs = deps.getEmbedWriteTimeoutMs?.();
+        try { emb = await embedding.embed(record.messageText, timeoutMs ? { timeoutMs } : undefined); } catch (e) { console.warn(`[v2-router] L0 embedding failed:`, e); }
       }
       await store.upsertL0(record, emb);
     }
@@ -1104,7 +1114,10 @@ async function handleAtomicUpdate(body: unknown, _auth: V2AuthContext, requestId
 
   const embedding = deps.getEmbedding();
   let emb: Float32Array | undefined;
-  if (embedding) { try { emb = await embedding.embed(content); } catch (e) { console.warn(`[v2-router] L1 embedding failed:`, e); } }
+  if (embedding) {
+    const timeoutMs = deps.getEmbedWriteTimeoutMs?.();
+    try { emb = await embedding.embed(content, timeoutMs ? { timeoutMs } : undefined); } catch (e) { console.warn(`[v2-router] L1 embedding failed:`, e); }
+  }
 
   await store.upsertL1(updated, emb);
 

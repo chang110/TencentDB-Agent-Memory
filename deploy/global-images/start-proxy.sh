@@ -103,6 +103,10 @@ tdai:
     writeL0: true
     recallL1: true
     injectL2L3: true
+    # L0 写入是 fire-and-forget 但 proxy 侧仍有等待窗口；默认 3000ms 在
+    # embedding 后端（NPU）繁忙时会提前放弃，导致 TDAI_L0 持续 AbortError。
+    # 与 core 侧 captureTimeoutMs 对齐，给慢 embedding 留足时间。
+    timeoutMs: 120000
 
 skill:
   endpoint: "http://127.0.0.1:8420"
@@ -173,11 +177,17 @@ YAML
 fi
 
 info "启动 proxy (image=$PROXY_IMAGE, port=$PROXY_PORT)"
-$DOCKER run -d --name "$CONTAINER" \
+$DOCKER create --name "$CONTAINER" \
+  --restart unless-stopped \
   --network host \
   --add-host=host.docker.internal:host-gateway \
-  -v "$CONFIG_FILE:/data/config.yaml:ro" \
-  "$PROXY_IMAGE" >/dev/null
+  -v "${PROXY_CONFIG_VOLUME:-tdai-proxy-config}:/config" \
+  "$PROXY_IMAGE" --config /config/config.yaml >/dev/null
+
+# 配置存入 named volume：避免 WSL bind mount 在 Docker Desktop/电脑重启后失效
+# 同时保留容器 restart policy，Docker 重启后自动拉起
+$DOCKER cp "$CONFIG_FILE" "$CONTAINER:/config/config.yaml" >/dev/null
+$DOCKER start "$CONTAINER" >/dev/null
 
 wait_healthy "$CONTAINER" 90
 ok "proxy 已启动 → http://localhost:${PROXY_PORT}/"

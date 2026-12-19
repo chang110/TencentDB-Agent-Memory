@@ -281,10 +281,11 @@ skill:
 YAML
 
 info "启动 memory-core (image=$MEMORY_CORE_IMAGE, port=$MEMORY_CORE_PORT)"
-$DOCKER run -d --name "$CONTAINER" \
+$DOCKER create --name "$CONTAINER" \
+  --restart unless-stopped \
   --network host \
   -v "${MEMORY_CORE_VOLUME}:/data/tdai-memory" \
-  -v "$CORE_CONFIG_FILE:/data/config/tdai-gateway.yaml:ro" \
+  -v "${MEMORY_CORE_CONFIG_VOLUME:-tdai-memory-core-config}:/data/config" \
   -e TDAI_GATEWAY_PORT=8420 \
   -e TDAI_GATEWAY_HOST=0.0.0.0 \
   -e TDAI_GATEWAY_API_KEY="$MEMORY_CORE_GATEWAY_API_KEY" \
@@ -298,6 +299,11 @@ $DOCKER run -d --name "$CONTAINER" \
   ${JEV_ENV_ARGS[@]+"${JEV_ENV_ARGS[@]}"} \
   ${MONGO_ENV_ARGS[@]+"${MONGO_ENV_ARGS[@]}"} \
   "$MEMORY_CORE_IMAGE" >/dev/null
+
+# 配置存入 named volume：避免 WSL bind mount 在 Docker Desktop/电脑重启后失效
+# 同时保留容器 restart policy，Docker 重启后自动拉起
+$DOCKER cp "$CORE_CONFIG_FILE" "$CONTAINER:/data/config/tdai-gateway.yaml" >/dev/null
+$DOCKER start "$CONTAINER" >/dev/null
 
 wait_healthy "$CONTAINER" 90
 ok "memory-core 已启动 → http://localhost:${MEMORY_CORE_PORT}/"

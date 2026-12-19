@@ -14,6 +14,7 @@
  */
 
 import type { Logger } from "../types.js";
+import { Agent, setGlobalDispatcher } from "undici";
 
 // ============================
 // Types
@@ -391,6 +392,19 @@ const MAX_BATCH_SIZE = 256;
 
 /** Max retries for API calls */
 const MAX_RETRIES = 0;
+/**
+ * 2026-12-19: embedding backend is a single-threaded NPU/OpenVINO server
+ * (ThreadingHTTPServer + a global lock) with a tiny listen backlog. Under a burst of
+ * concurrent L0/L1 writes its accept queue overflows and new TCP connections are
+ * refused or hang until undici default 10s connect timeout fires -- independent of the
+ * application-level AbortController. Raise connect/head timeouts and allow retries with
+ * backoff so transient connection failures recover instead of silently dropping vectors.
+ */
+const CONNECT_TIMEOUT_MS = 30_000;
+const HEAD_TIMEOUT_MS = 60_000;
+const WRITE_RETRIES = 3;
+/** Dedicated dispatcher for embedding fetch with longer connect/head timeouts. */
+let embeddingDispatcher: Agent | undefined;
 /** Default timeout per API call in milliseconds */
 const DEFAULT_API_TIMEOUT_MS = 10_000;
 
@@ -433,6 +447,7 @@ export class OpenAIEmbeddingService implements EmbeddingService {
   private readonly proxyUrl?: string;
   private readonly maxInputChars?: number;
   private readonly timeoutMs: number;
+  private retries: number;
   private readonly logger?: Logger;
 
   constructor(config: OpenAIEmbeddingConfig, logger?: Logger) {
@@ -457,6 +472,20 @@ export class OpenAIEmbeddingService implements EmbeddingService {
     this.proxyUrl = config.proxyUrl?.trim() || undefined;
     this.maxInputChars = config.maxInputChars && config.maxInputChars > 0 ? config.maxInputChars : undefined;
     this.timeoutMs = config.timeoutMs && config.timeoutMs > 0 ? config.timeoutMs : DEFAULT_API_TIMEOUT_MS;
+    // Install a global undici dispatcher ONCE so embedding fetches tolerate the backend's
+    // tiny accept backlog (see CONNECT_TIMEOUT_MS note). NOTE: node's built-in fetch is
+    // undici 6.x while the npm package here is 8.x — passing an npm Agent as a per-call
+    // `dispatcher` option crashes with 'invalid onRequestStart method' (instance mismatch).
+    // setGlobalDispatcher is the supported cross-version path: built-in fetch honors it.
+    if (!embeddingDispatcher) {
+      embeddingDispatcher = new Agent({
+        connect: { timeout: CONNECT_TIMEOUT_MS, headersTimeout: HEAD_TIMEOUT_MS },
+        connections: 32,
+        pipelining: 1,
+      });
+      setGlobalDispatcher(embeddingDispatcher);
+    }
+    this.retries = WRITE_RETRIES;
     this.logger = logger;
   }
 
@@ -542,7 +571,7 @@ export class OpenAIEmbeddingService implements EmbeddingService {
 
     // Retry loop with timeout
     let lastError: Error | undefined;
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    for (let attempt = 0; attempt <= this.retries; attempt++) {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), timeoutOverride ?? this.timeoutMs);
